@@ -1,0 +1,42 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.venv-sash/
+venv/
+
+# ---- 运行时产物（不入库）----
+logs/
+tmp/
+*.jsonl
+*.log
+frame*.png
+desktop.png
+
+# ---- 模型权重与大文件（绝不入库）----
+models/
+*.safetensors
+*.gguf
+*.bin
+*.pt
+*.pth
+
+# ---- vendor：上游代码，用 patches/ 复现，不入库 ----
+vendor/
+
+# ---- 本地临时/草稿 ----
+base_repo.json
+bench_results.json
+clash.json
+props.json
+rel.json
+rels.json
+t.json
+tree.json
+
+# ---- OS / 编辑器 ----
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

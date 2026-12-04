@@ -1,0 +1,45 @@
+{
+  "model": {
+    "backend": "sash",
+    "url": "http://127.0.0.1:8000",
+    "name": "Lumine2",
+    "max_tokens": 160,
+    "timeout_s": 30.0,
+    "temperature": 0.0
+  },
+  "game": {
+    "process": "YuanShen.exe",
+    "instruction": "推进每日委托和世界任务。如果当前停在地图或菜单界面，先按 Esc 关闭回到大世界；需要移动地图视野时，按住鼠标左键不放同时拖动鼠标，松手后再继续操作。正常游戏中用 W A S D 移动、F 交互、右键或鼠标转向。",
+    "require_focus": true
+  },
+  "loop": {
+    "obs_fps": 20,
+    "history_frames": 10,
+    "episodes": 0,
+    "chunk_ms": 33,
+    "min_chunk_ms": 33,
+    "max_chunk_ms": 160,
+    "force_thought_every": 90,
+    "max_idle_s": 30.0,
+    "seed_turns": 0,
+    "overlap": true,
+    "settle_ms": 5,
+    "prefill_thought": true
+  },
+  "capture": {
+    "backend": "auto",
+    "jpeg_quality": 82,
+    "input_width": 896,
+    "overlay_fps": 6,
+    "overlay_width": 960
+  },
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8766
+  },
+  "overlay": {
+    "title": "Lumine2 实时推理 · 原神实机演示",
+    "game": "原神",
+    "model": "Lumine2 · f16 · llama.cpp"
+  }
+}

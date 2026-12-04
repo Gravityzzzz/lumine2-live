@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Lumine2 实时推理 · 原神实机演示</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="viewport">
+  <!-- 固定 1920x1080 逻辑画布；#viewport 负责隐藏溢出，app.js 里用 transform 缩放居中 -->
+  <div id="stage" class="stage">
+    <div class="grid-bg" aria-hidden="true"></div>
+
+    <header class="topbar">
+      <div class="brand">
+        <div class="mark" aria-hidden="true">L2</div>
+        <div class="brand-text">
+          <div class="eyebrow">
+            <span class="pulse" aria-hidden="true"></span>
+            <span id="eyebrowText">实时推理引擎 · 原神</span>
+          </div>
+          <h1 id="headline">Lumine2 实时推理 · 原神实机演示</h1>
+        </div>
+      </div>
+
+      <div class="top-right">
+        <div class="metric">
+          <div class="m-k">服务端单步 p50</div>
+          <div class="m-v">
+            <span class="m-prev num" id="m1Prev">—</span>
+            <span class="m-arrow" aria-hidden="true">→</span>
+            <span class="m-now num" id="m1Now">—</span>
+            <span class="m-u">ms</span>
+          </div>
+          <div class="m-note">开局 → 当前</div>
+        </div>
+
+        <div class="vline" aria-hidden="true"></div>
+
+        <div class="metric">
+          <div class="m-k">帧采集 → 回复 p50</div>
+          <div class="m-v">
+            <span class="m-prev num" id="m2Prev">—</span>
+            <span class="m-arrow" aria-hidden="true">→</span>
+            <span class="m-now num" id="m2Now">—</span>
+            <span class="m-u">ms</span>
+          </div>
+          <div class="m-note">端到端 · 抓屏至回包</div>
+        </div>
+
+        <div class="conn" id="connChip" data-state="live">
+          <span class="conn-dot" aria-hidden="true"></span>
+          <span id="connText">LIVE</span>
+        </div>
+      </div>
+    </header>
+
+    <main class="content">
+      <section class="col-left">
+        <section class="panel ledger-panel" aria-label="优化路径">
+          <div class="panel-head">
+            <h2>优化路径</h2>
+            <span class="head-meta"><b id="ledgerDone" class="num">0</b><span class="sep">/</span><b id="ledgerTotal" class="num">16</b> 已完成</span>
+          </div>
+          <div class="ledger-cols" aria-hidden="true">
+            <span>#</span>
+            <span>优化项</span>
+            <span class="r">优化前</span>
+            <span class="c">→</span>
+            <span class="r">优化后</span>
+            <span class="r">Δ</span>
+          </div>
+          <ol class="ledger-rows" id="ledgerRows"></ol>
+          <div class="panel-empty" id="ledgerEmpty">等待优化路径数据…</div>
+        </section>
+
+        <section class="panel log-panel" aria-label="推理日志">
+          <div class="panel-head">
+            <h2>推理日志</h2>
+            <span class="head-meta">STEP <b id="logStep" class="num">—</b></span>
+          </div>
+          <div class="log-body" id="logBody">
+            <div class="log-empty" id="logEmpty">等待推理输出…</div>
+          </div>
+        </section>
+      </section>
+
+      <section class="col-right">
+        <section class="stage-frame" id="stageFrame" aria-label="游戏画面">
+          <div class="frame-layers">
+            <img class="frame-img" id="frameA" alt="" decoding="async">
+            <img class="frame-img" id="frameB" alt="" decoding="async">
+          </div>
+          <div class="frame-vignette" aria-hidden="true"></div>
+          <div class="frame-empty" id="frameEmpty">
+            <span class="fe-mark" aria-hidden="true"></span>
+            <span>等待画面信号…</span>
+          </div>
+          <div class="frame-badge" id="latBadge">
+            <span class="fb-k">lat</span><b class="num" id="latVal">—</b><span class="fb-u">ms</span>
+          </div>
+          <div class="frame-tag"><i aria-hidden="true"></i><span id="frameTag">采集预览</span></div>
+          <div class="frame-lost">信号中断 · 重连中</div>
+        </section>
+
+        <section class="panel telemetry" aria-label="运行指标">
+          <div class="panel-head">
+            <h2>运行指标</h2>
+            <span class="head-meta">STEP <b id="tSteps" class="num">—</b><span class="sep">·</span>UPTIME <b id="tUptime" class="num">—</b></span>
+          </div>
+
+          <div class="kpis">
+            <div class="kpi">
+              <span class="k-k">吞吐</span>
+              <span class="k-v num" id="kTok">—</span>
+              <span class="k-u">tok/s</span>
+            </div>
+            <div class="kpi">
+              <span class="k-k">观测帧率</span>
+              <span class="k-v num" id="kFps">—</span>
+              <span class="k-u">fps</span>
+            </div>
+            <div class="kpi">
+              <span class="k-k">单步 p95</span>
+              <span class="k-v num" id="kP95">—</span>
+              <span class="k-u">ms</span>
+            </div>
+            <div class="kpi">
+              <span class="k-k">显存</span>
+              <span class="k-v num" id="kVram">—</span>
+              <span class="k-u">GB</span>
+            </div>
+          </div>
+
+          <div class="spark">
+            <div class="spark-head">
+              <span>单步 p50 走势 <em>· 最近 64 步</em></span>
+              <span class="spark-stat"><em class="spark-tag">基线</em> <b class="num" id="sparkBaseVal">—</b><span class="sep">·</span><em class="spark-tag">当前</em> <b class="num" id="sparkNow">—</b> ms</span>
+            </div>
+            <svg class="spark-svg" viewBox="0 0 600 110" preserveAspectRatio="none" aria-hidden="true">
+              <defs>
+                <linearGradient id="sparkGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0" stop-color="#7ad9ff" stop-opacity="0.2"></stop>
+                  <stop offset="1" stop-color="#7ad9ff" stop-opacity="0"></stop>
+                </linearGradient>
+              </defs>
+              <g class="spark-grid">
+                <line x1="0" y1="16" x2="600" y2="16"></line>
+                <line x1="0" y1="55" x2="600" y2="55"></line>
+                <line x1="0" y1="94" x2="600" y2="94"></line>
+              </g>
+              <path class="spark-area" id="sparkArea" d=""></path>
+              <line class="spark-base" id="sparkBase" x1="0" y1="-10" x2="600" y2="-10"></line>
+              <path class="spark-line" id="sparkLine" d=""></path>
+              <circle class="spark-dot" id="sparkDot" r="2.5" cx="-10" cy="-10"></circle>
+            </svg>
+          </div>
+        </section>
+      </section>
+    </main>
+  </div>
+</div>
+
+<noscript><p class="noscript">此页面需要启用 JavaScript。</p></noscript>
+<script src="app.js"></script>
+</body>
+</html>
