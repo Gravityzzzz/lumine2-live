@@ -35,6 +35,10 @@ rels.json
 t.json
 tree.json
 
+# ---- 内部工程记录（含机器特定信息，仅本地保留）----
+HANDOVER.md
+CON
+
 # ---- OS / 编辑器 ----
 .DS_Store
 Thumbs.db

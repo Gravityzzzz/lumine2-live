@@ -31,7 +31,9 @@
     "jpeg_quality": 82,
     "input_width": 896,
     "overlay_fps": 6,
-    "overlay_width": 960
+    "overlay_width": 960,
+    "capture_hz": 60,
+    "overlay_offload": true
   },
   "server": {
     "host": "127.0.0.1",
