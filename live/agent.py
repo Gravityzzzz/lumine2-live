@@ -580,7 +580,9 @@ class Agent:
             for index in range(NUM_CHUNK):
                 batch.append(((0, 0, 0), ["esc"] if index == 0 else []))
             return batch
-        turn = 60 if self._nudge_flip else -60
+        # 轻推无效时只加大转动幅度（纯视角，不产生位移），不后退。
+        _mag = 60 + 60 * min(self.repeat_ineffective, 3)
+        turn = _mag if self._nudge_flip else -_mag
         if kind == "repeat":
             # 轻量破局：只转视角，且**保留当前按键**。
             # 早先写成空按键，结果 _apply_keys([]) 把 W 松掉了 —— 每抖一次镜头
@@ -855,9 +857,11 @@ class Agent:
                         else:
                             self.repeat_ineffective = 0
                         self._last_repeat_sig = _sig
-                        if self.repeat_ineffective >= 2:
-                            _kind = "stuck"
-                            self.repeat_ineffective = 0
+                        # 不再把 repeat 升级成后退档。实测这样做是负反馈：
+                        # 模型看到画面在后退，下一轮自己也开始输出 S，形成
+                        # s+w 抵消对 —— 既被判成空输入，又让净推进从兜圈
+                        # 恶化到 −154 m 并阵亡一次。
+                        # 升级只加大纯视角转动幅度，绝不产生位移。
                     actions = self._nudge_batch(_kind, base=actions)
                     self.nudge_count += 1
                     self.repeat_streak = 0
