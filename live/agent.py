@@ -96,6 +96,45 @@ ACTION_END = "<|action_end|>"
 _ABORT = object()
 
 
+# 互相抵消的按键对：同时按住等于没有方向输入。
+# 实测模型会用「长按 a d」伪装成活跃（733 步 / 155 s），画面纹丝不动，
+# 单纯检查「有没有按键」抓不到这种坍缩。
+_CANCEL_PAIRS = (("w", "s"), ("a", "d"))
+
+# 最近一次思考里出现这些词，说明大概率停在全屏界面上 —— 此时破局只能用 Esc。
+_UI_HINTS = ("地图", "菜单", "界面", "背包", "藏宝图", "派蒙", "关闭按钮", "对话框")
+
+# 思考的时效：小模型约每 120 步才 thinking 一次，若不做时效，一条陈旧思考
+# 能在上百步里持续误判成「在界面里」。实测因此有 53% 的 esc 打在大世界，
+# 反而把派蒙菜单打开，形成 1.2 s 一次的开/关震荡。
+_UI_THOUGHT_TTL = 10
+
+# 画面静止判据：坍缩形态会漂移（空动作 → A+D 抵消 → A+W 恒定对角跑），
+# 只看「有没有输入」抓不全。但无论哪种形态，卡住的本质都是画面不再变化，
+# 所以用降采样灰度帧差做进度信号：连续 stuck_after 步几乎没有变化 = 卡住。
+# 阈值 1.2/255 是实测标定值：正常跑图帧差 5~30，贴墙/界面内 < 1。
+_FRAME_THUMB = (64, 36)
+_STUCK_DIFF = 1.2
+
+
+def _is_noop(actions) -> bool:
+    """True 表示这个动作块没有产生任何有效输入。
+
+    除了「不按键 / 不动鼠标 / 不滚轮」，还把互相抵消的按键对（W+S、A+D）
+    视为空输入 —— 它们同时按住时等效于没有方向。
+    """
+    keys: set[str] = set()
+    for (dx, dy, wheel), slice_keys in actions:
+        if dx or dy or wheel:
+            return False
+        keys.update(str(k).lower() for k in slice_keys)
+    for first, second in _CANCEL_PAIRS:
+        if first in keys and second in keys:
+            keys.discard(first)
+            keys.discard(second)
+    return not keys
+
+
 def _stream_safe_keys():
     """与服务端同名的安全键白名单（客户端侧的二次闸门）。
 
@@ -373,7 +412,16 @@ class Agent:
         self.active_keys: set[str] = set()
         self.mouse = [0, 0, 0]
         self.last_error = None
-        self.steps_since_thought = 0
+        self.noop_streak = 0
+        self.stuck_streak = 0
+        self.last_frame_diff = 0.0
+        self._prev_thumb = None
+        self.nudge_count = 0
+        self._nudge_flip = False
+        self._last_thought = ""
+        self.nudge_esc_count = 0
+        self._thought_step = -1
+        self._esc_since_thought = 0
 
         self.s_step = Sample()
         self.s_infer = Sample()
@@ -419,6 +467,11 @@ class Agent:
             "p50_capture_ms": self.s_capture.snapshot()["p50"],
             "p50_encode_ms": self.s_encode.snapshot()["p50"],
             "fps_obs": round(self.capture.fps_obs, 2),
+            "noop_streak": self.noop_streak,
+            "nudge_count": self.nudge_count,
+            "nudge_esc_count": self.nudge_esc_count,
+            "stuck_streak": self.stuck_streak,
+            "last_frame_diff": round(self.last_frame_diff, 2),
             # surface both: a missing frame is more useful than "not focused"
             "error": self.capture.error or self.last_error,
         }
@@ -488,6 +541,47 @@ class Agent:
         # Do not release here: the last slice's keys stay held until the next
         # step's action says otherwise, which is how the protocol defines them.
         # Releasing every step would make W chatter at the loop rate.
+
+    def _in_ui(self) -> bool:
+        """用最近一次思考里的关键词判断当前是不是停在全屏界面上。
+
+        实测：卡在地图界面时看门狗触发 74 次全是无效功（S 和转视角在界面里
+        没有任何意义），白烧 8.5% 墙钟；界面里唯一有效的是 Esc。
+        """
+        text = self._last_thought
+        if not text or self._thought_step < 0:
+            return False
+        if self.step - self._thought_step > _UI_THOUGHT_TTL:
+            return False        # 思考过期：画面可能早就变了
+        if self._esc_since_thought >= 1:
+            return False        # 一条思考只允许一次 esc 破局，防开/关震荡
+        return any(hint in text for hint in _UI_HINTS)
+
+    def _nudge_batch(self):
+        """破局动作：界面内按一次 Esc 退出；世界里后退 + 转视角。
+
+        形态与 parse_output 的输出一致：NUM_CHUNK 个 ((dx, dy, wheel), keys)，
+        片内顺序仍是先按键、再 move_mouse、再 scroll，与 _apply_slice 同源。
+        """
+        batch = []
+        if self._in_ui():
+            # 界面里只按一次 Esc —— 连按两次会把派蒙菜单打开，实测踩过。
+            self.nudge_esc_count += 1
+            self._esc_since_thought += 1
+            for index in range(NUM_CHUNK):
+                batch.append(((0, 0, 0), ["esc"] if index == 0 else []))
+            return batch
+        turn = 18 if self._nudge_flip else -18
+        self._nudge_flip = not self._nudge_flip
+        for index in range(NUM_CHUNK):
+            if index < 8:
+                # 必须小写：windows_input.set_key 走 KEYBOARD_MAPPING.get(key)
+                # 精确匹配，大写 S 查不到会静默返回 False（实测已验证）。
+                # 2 片只有 66 ms，角色几乎不动；5 片 = 165 ms 才有可见位移。
+                batch.append(((0, 0, 0), ["s"]))
+            else:
+                batch.append(((turn, -6, 0), []))
+        return batch
 
     def _settle(self, ms: float) -> None:
         """settle_ms 等待：等下一帧拍到动作生效再发请求（可被急停打断）。"""
@@ -582,6 +676,19 @@ class Agent:
                     continue
 
             capture_ms = (time.monotonic() - ts) * 1000.0
+            # 画面静止看门狗：降采样灰度帧差作为「有没有进展」的信号。
+            # 覆盖「有输入但一动不动」的坍缩（长按 A+W 贴墙跑等）。~0.1 ms。
+            if self.cfg.loop.stuck_nudge:
+                _thumb = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY),
+                                    _FRAME_THUMB, interpolation=cv2.INTER_AREA)
+                if self._prev_thumb is not None:
+                    self.last_frame_diff = float(
+                        cv2.absdiff(_thumb, self._prev_thumb).mean())
+                    if self.last_frame_diff < _STUCK_DIFF:
+                        self.stuck_streak += 1
+                    else:
+                        self.stuck_streak = 0
+                self._prev_thumb = _thumb
             # 时间片只用上一步的 p50 估算，与本次解析无关，提前算好供分段执行用。
             chunk_ms = self._chunk_ms()
             segment = None
@@ -616,6 +723,11 @@ class Agent:
                     text, info = self.model.complete(messages, stop=STOP_SEQUENCES,
                                                      prefill=prefill)
                 thought, actions = parse_output(first_action_block(text))
+                if thought:
+                    self._last_thought = thought
+                    self._thought_step = self.step
+                    # 新思考 = 新的判断依据，重新给一次 esc 破局额度。
+                    self._esc_since_thought = 0
             except ModelError as exc:
                 failures += 1
                 self.last_error = str(exc)
@@ -674,6 +786,34 @@ class Agent:
                 segment.abort()
                 segment = None
                 actions = empty_action_batch()
+
+            # 空动作看门狗：模型判断"被卡住 → 等待"时会把空动作一直输出下去
+            # （实测 362 步 / 72 s，任务距离全程不变）。提示词改不动这个策略，
+            # 所以在客户端主动插一个破局动作。流式分段执行已经起跑时不介入。
+            if self.cfg.loop.noop_nudge:
+                if _is_noop(actions):
+                    self.noop_streak += 1
+                else:
+                    self.noop_streak = 0
+                _noop_hit = self.noop_streak >= max(2, int(self.cfg.loop.noop_nudge_after))
+                _stuck_hit = (self.cfg.loop.stuck_nudge
+                              and self.stuck_streak >= max(4, int(self.cfg.loop.stuck_after)))
+                if _noop_hit or _stuck_hit:
+                    # 空动作块在分段执行里也会起线程（解析到鼠标三元组就 start），
+                    # 但它一个输入都没注入，所以这里可以安全地丢掉 segment、
+                    # 改走整块执行路径。判据必须是「动作块是否为空」，
+                    # 不能是 segment is None —— 流式下那是永远为假的。
+                    if segment is not None:
+                        # 空动作块一个输入都没注入；abort 让线程在下一个时间片退出
+                        # 即可（每片 33 ms），不要 wait_done —— 白等满 6 片约 198 ms。
+                        segment.abort(0.2)
+                        segment = None
+                    actions = self._nudge_batch()
+                    self.nudge_count += 1
+                    self.stuck_streak = 0
+                    self.last_error = "noop nudge #%d after %d silent steps" % (
+                        self.nudge_count, self.noop_streak)
+                    self.noop_streak = 0
 
             overlap = bool(self.cfg.loop.overlap)
             settle_ms = float(self.cfg.loop.settle_ms)

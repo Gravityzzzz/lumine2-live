@@ -57,6 +57,16 @@ class LoopConfig:
     min_chunk_ms: int = 33
     max_chunk_ms: int = 160
     force_thought_every: int = 90
+    # 空动作看门狗：模型被地形或怪物模型挡住时会持续输出空动作
+    # （实测一段 362 步 / 72 s，任务距离全程不变），提示词改不动。
+    # 连续 noop_nudge_after 步无任何输入时，主动插一个"后退 + 转视角"
+    # 的小动作把角色挪开。置 noop_nudge=False 回到原行为。
+    noop_nudge: bool = True
+    noop_nudge_after: int = 6
+    # 画面静止看门狗：覆盖「有输入但一动不动」的坍缩（长按 A+W 贴墙跑等）。
+    # 判据是降采样灰度帧差，不需要读游戏状态。
+    stuck_nudge: bool = True
+    stuck_after: int = 12
     # Cold start: with an empty history the model answers "do nothing" and then
     # reinforces it, because every recorded action is also a no-op. Seeding one
     # or two turns of ordinary movement gives it momentum; this mirrors a real
