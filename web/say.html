@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lumine2 · 对她说</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; padding: 20px; background: #0d1117; color: #e6edf3;
+         font: 14px/1.6 system-ui, "Microsoft YaHei", sans-serif; }
+  h1 { font-size: 16px; font-weight: 600; margin: 0 0 4px; }
+  .sub { color: #8b949e; font-size: 12px; margin-bottom: 16px; }
+  textarea { width: 100%; box-sizing: border-box; min-height: 72px; padding: 10px;
+             background: #161b22; color: #e6edf3; border: 1px solid #30363d;
+             border-radius: 8px; font: inherit; resize: vertical; }
+  textarea:focus { outline: none; border-color: #1f6feb; }
+  .row { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+  button { padding: 8px 18px; border-radius: 8px; border: 1px solid #238636;
+           background: #238636; color: #fff; font: inherit; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  button.ghost { background: #21262d; border-color: #30363d; }
+  .status { color: #8b949e; font-size: 12px; margin-left: auto; }
+  .card { margin-top: 20px; padding: 12px; background: #161b22;
+          border: 1px solid #30363d; border-radius: 8px; }
+  .card h2 { font-size: 13px; color: #8b949e; font-weight: 600; margin: 0 0 8px; }
+  .q { color: #f0b72f; font-size: 15px; min-height: 22px; }
+  .log { color: #8b949e; font-size: 12px; max-height: 200px; overflow: auto; }
+  .log div { padding: 2px 0; border-bottom: 1px solid #21262d; }
+  .k { color: #7d8590; }
+  .v { color: #e6edf3; }
+</style>
+</head>
+<body>
+  <h1>对她说</h1>
+  <div class="sub">回车发送 · 只注入下一轮，不会重复</div>
+  <textarea id="msg" placeholder="比如：先去找七天神像回血 / 打开地图看看任务 / 别打这个怪"></textarea>
+  <div class="row">
+    <button id="send">发送</button>
+    <button id="heal" class="ghost">去回血</button>
+    <button id="map" class="ghost">看地图</button>
+    <span class="status" id="status">连接中…</span>
+  </div>
+
+  <div class="card">
+    <h2>她刚才问的问题</h2>
+    <div class="q" id="question">（还没有）</div>
+  </div>
+
+  <div class="card">
+    <h2>状态</h2>
+    <div class="log" id="stat"></div>
+  </div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let lastQuestion = null;
+
+async function send(text) {
+  text = (text || "").trim();
+  if (!text) return;
+  try {
+    const r = await fetch("/api/say", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    });
+    const j = await r.json();
+    $("status").textContent = j.queued ? "已排队，下一轮生效" : "没发出去";
+    addLog("我 → " + j.text);
+  } catch (e) {
+    $("status").textContent = "发送失败: " + e;
+  }
+}
+
+function addLog(s) {
+  const d = document.createElement("div");
+  d.textContent = s;
+  $("stat").prepend(d);
+}
+
+$("send").onclick = () => { send($("msg").value); $("msg").value = ""; };
+$("heal").onclick = () => send("血量低，先去七天神像回血");
+$("map").onclick = () => send("打开地图看看还有什么任务没做");
+$("msg").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey || !e.shiftKey)) {
+    e.preventDefault();
+    $("send").click();
+  }
+});
+
+async function tick() {
+  try {
+    const s = await (await fetch("/api/state")).json();
+    $("status").textContent = s.running
+      ? "在线 · 第 " + s.step + " 步 · " + Math.round(s.p50_step_ms || 0) + " ms"
+      : "代理未运行";
+    if (s.last_question && s.last_question !== lastQuestion) {
+      lastQuestion = s.last_question;
+      $("question").textContent = lastQuestion;
+      addLog("她 → " + lastQuestion);
+    }
+    if (s.hp_low) $("status").textContent += " · 血量低";
+    if (s.pending_msgs) $("status").textContent += " · 待注入 " + s.pending_msgs;
+  } catch (e) { /* 服务端还没起来 */ }
+}
+tick();
+setInterval(tick, 1500);
+</script>
+</body>
+</html>

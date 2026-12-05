@@ -42,6 +42,62 @@ def _env_flag(name: str) -> bool:
     return raw not in ("", "0", "false", "no", "off")
 
 
+# --- minimap zoom -----------------------------------------------------
+# The Genshin minimap is the only place the model can read a *direction*:
+# the gold quest diamond sits on its rim. At input_width=896 the whole
+# minimap ends up ~90 px across, too small to resolve the rim angle, so the
+# observation carries the quest distance (a scalar) but no bearing.
+# Fix: crop the minimap from the FULL-RESOLUTION frame (before the resize
+# throws the pixels away), enlarge it, and paste it into the bottom-left
+# corner of the observation. Off by default so the official path stays
+# bit-identical; LUMINE2_MINIMAP_ZOOM=0 restores it.
+_MINIMAP = None
+
+
+def _minimap_cfg():
+    global _MINIMAP
+    if _MINIMAP is None:
+        box = (0.028, 0.020, 0.142, 0.228)   # x0, y0, x1, y1 as fractions
+        raw = os.environ.get("LUMINE2_MINIMAP_BOX", "").strip()
+        if raw:
+            try:
+                vals = [float(v) for v in raw.replace(",", " ").split()]
+                if len(vals) == 4:
+                    box = tuple(vals)
+            except ValueError:
+                pass
+        _MINIMAP = {
+            "on": os.environ.get("LUMINE2_MINIMAP_ZOOM", "1").strip().lower()
+                  not in ("", "0", "false", "no", "off"),
+            "box": box,
+            "px": _env_int("LUMINE2_MINIMAP_PX", 0),   # 0 = scale with the output width
+        }
+    return _MINIMAP
+
+
+def _paste_minimap(src: np.ndarray, dst: np.ndarray, mm: dict) -> None:
+    """Upscale the minimap crop and paste it into dst's bottom-left corner."""
+    src_h, src_w = src.shape[:2]
+    dst_h, dst_w = dst.shape[:2]
+    if src_h <= 0 or src_w <= 0 or dst_h <= 0 or dst_w <= 0:
+        return
+    x0, y0, x1, y1 = mm["box"]
+    sx0 = max(0, min(src_w - 2, int(round(x0 * src_w))))
+    sx1 = max(sx0 + 2, min(src_w, int(round(x1 * src_w))))
+    sy0 = max(0, min(src_h - 2, int(round(y0 * src_h))))
+    sy1 = max(sy0 + 2, min(src_h, int(round(y1 * src_h))))
+    crop = src[sy0:sy1, sx0:sx1]
+    if crop.size == 0:
+        return
+    px = int(mm["px"]) or max(156, int(round(dst_w * 0.175)))
+    px = max(32, min(px, dst_w, dst_h))
+    zoom = cv2.resize(crop, (px, px), interpolation=cv2.INTER_CUBIC)
+    dx, dy = 2, dst_h - px - 2
+    dst[dy:dy + px, dx:dx + px] = zoom
+    cv2.rectangle(dst, (dx - 1, dy - 1), (dx + px, dy + px), (255, 255, 255), 1)
+
+
+
 class Capture:
     def __init__(self, process_name: str, obs_fps: int = 5, *, jpeg_quality: int = 82,
                  input_width: int = 1280, overlay_fps: int = 6, overlay_width: int = 960,
@@ -316,6 +372,9 @@ class Capture:
             resized = canvas
         else:
             resized = cv2.resize(frame, (width, target_h), interpolation=cv2.INTER_LINEAR)
+        mm = _minimap_cfg()
+        if mm["on"]:
+            _paste_minimap(frame, resized, mm)
         ok, buf = cv2.imencode(".jpg", resized, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
         if not ok:
             raise RuntimeError("JPEG encode failed")

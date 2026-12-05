@@ -14,6 +14,8 @@ import time
 import cv2
 
 from . import win
+from . import advisor
+from . import hud
 from .capture import Capture
 from .config import Config
 from .context import History
@@ -59,6 +61,38 @@ def _summary(actions) -> str:
 
 VK_F12 = 0x7B
 VK_CONTROL = 0x11
+
+
+QUESTION_MARKS = ("[问]", "【问】", "[问题]", "【问题】")
+
+# The trained protocol has no room for a question marker, so the model does not
+# emit [问] on its own (measured: five thinking steps in 90 s, zero markers).
+# Confusion is therefore judged outside the model -- see advisor.review().
+ADVISOR_MIN_INTERVAL_S = 45.0
+
+
+def split_questions(thought: str) -> tuple[str, list[str]]:
+    """Pull the model's on-screen questions out of its reasoning.
+
+    The prompt tells it to write ``[问] ...`` on its own line when it genuinely
+    needs help. Keeping the marker inside the thought block means a question can
+    never corrupt the action block; the lines are removed before the thought is
+    stored so they do not pile up in the reasoning history.
+    """
+    if not thought:
+        return thought, []
+    kept: list[str] = []
+    asked: list[str] = []
+    for line in thought.splitlines():
+        text = line.strip()
+        hit = next((m for m in QUESTION_MARKS if text.startswith(m)), None)
+        if hit is None:
+            kept.append(line)
+            continue
+        body = text[len(hit):].strip()
+        if body:
+            asked.append(body[:60])
+    return "\n".join(kept), asked
 
 
 def load_prompts(instruction: str, episodes: int, extra: str = "") -> str:
@@ -406,6 +440,98 @@ class Agent:
         if self.hub is not None:
             self.hub.publish(payload)
 
+    # -- external input ---------------------------------------------------
+    def say(self, text: str) -> None:
+        """Queue one line for the next step; it is consumed once, not repeated.
+
+        Repeating a hint across steps would change the request prefix every time
+        and force a re-prefill, so a message applies to exactly one round.
+        """
+        text = " ".join(str(text).split())[:120]
+        if not text:
+            return
+        inbox = getattr(self, "_inbox", None)
+        if inbox is None:
+            inbox = self._inbox = []
+        inbox.append((time.time(), text))
+        del inbox[:-8]
+
+    def _review_thought(self, thought: str) -> None:
+        """Let the advisor decide whether a thought means "stuck".
+
+        There is no behaviour to hook: the model emits actions, not reports of
+        confusion, and measuring it confirmed that (five thinking steps, zero
+        markers). So the judgement is external -- one cheap call, and only a
+        STUCK verdict injects anything. An OK verdict costs a call and changes
+        nothing, which is the price of not letting a word list drive.
+        """
+        if not advisor.available() or getattr(self, "_advising", False):
+            return
+        now = time.time()
+        if now - getattr(self, "_advisor_last_t", 0.0) < ADVISOR_MIN_INTERVAL_S:
+            return
+        self._advisor_last_t = now
+        self._advising = True
+
+        def run():
+            try:
+                ctx = "血量状态：%s" % getattr(self, "hp_state", "unknown")
+                verdict = advisor.review(thought, ctx)
+                if verdict and verdict.get("stuck") and verdict.get("advice"):
+                    self.last_question = thought[:80]
+                    self.last_answer = verdict["advice"]
+                    self.say("[副手] " + verdict["advice"])
+                    self._publish({"type": "answer", "t_unix": time.time(),
+                                   "question": self.last_question,
+                                   "text": verdict["advice"], "source": "review"})
+            finally:
+                self._advising = False
+
+        threading.Thread(target=run, name="advisor-review", daemon=True).start()
+
+    def _maybe_consult(self, thought: str) -> None:
+        """Every thinking step is a candidate; the judge decides."""
+        self._review_thought((thought or "").strip())
+
+    def _consult_advisor(self, question: str, thought: str = "",
+                         source: str = "marker") -> None:
+        """Ask the external LLM about the model's own question, in the background.
+
+        Never on the step thread: a 12 s HTTP round-trip would freeze the 4 Hz
+        loop and stall the character mid-swing. The answer goes through say(),
+        so it lands as one-shot injection on the next round like any other hint.
+        """
+        if not advisor.available() or getattr(self, "_advising", False):
+            return
+        self._advising = True
+
+        def run():
+            try:
+                context = "血量状态：%s\n最近的思考：%s" % (
+                    getattr(self, "hp_state", "unknown"), (thought or "")[-200:])
+                answer = advisor.ask(question, context)
+                if answer:
+                    self.last_answer = answer
+                    self.say("[副手] " + answer)
+                    self._publish({"type": "answer", "t_unix": time.time(),
+                                   "question": question, "text": answer,
+                                   "source": source})
+            finally:
+                self._advising = False
+
+        threading.Thread(target=run, name="advisor", daemon=True).start()
+
+    def _drain_hint(self, max_age_s: float = 90.0) -> str | None:
+        inbox = getattr(self, "_inbox", None)
+        if not inbox:
+            return None
+        now = time.time()
+        fresh = [t for (ts, t) in inbox if now - ts <= max_age_s]
+        self._inbox = []
+        if not fresh:
+            return None
+        return "[外部消息] " + "；".join(fresh)
+
     def state(self) -> dict:
         return {
             "running": self.running,
@@ -419,6 +545,13 @@ class Agent:
             "p50_capture_ms": self.s_capture.snapshot()["p50"],
             "p50_encode_ms": self.s_encode.snapshot()["p50"],
             "fps_obs": round(self.capture.fps_obs, 2),
+            "hp_px": getattr(self, "hp_px", None),
+            "hp_low": getattr(self, "hp_low", False),
+            "hp_state": getattr(self, "hp_state", "unknown"),
+            "last_question": getattr(self, "last_question", None),
+            "last_answer": getattr(self, "last_answer", None),
+            "advisor": advisor.status(),
+            "pending_msgs": len(getattr(self, "_inbox", None) or []),
             # surface both: a missing frame is more useful than "not focused"
             "error": self.capture.error or self.last_error,
         }
@@ -582,9 +715,14 @@ class Agent:
                     continue
 
             capture_ms = (time.monotonic() - ts) * 1000.0
+            self.hp_px = hud.hp_green_px(frame)
+            self.hp_low = hud.is_low(frame)
+            self.hp_state = hud.hp_state(frame)
             # 时间片只用上一步的 p50 估算，与本次解析无关，提前算好供分段执行用。
             chunk_ms = self._chunk_ms()
             segment = None
+            hint = self._drain_hint()
+            self.last_hint = hint
             try:
                 if self.backend == "sash":
                     # 对齐官方 process_frame：stretch 到 1280x720、JPEG 质量 95；
@@ -600,13 +738,14 @@ class Agent:
                                                        _stream_safe_keys())
                         try:
                             text, info = self.model.complete_stream(b64,
+                                                                   hint=hint,
                                                                    on_delta=segment.feed)
                         finally:
                             segment.close()
                         if not segment.active:
                             segment = None      # 一个键鼠事件都没注入，走整体执行
                     else:
-                        text, info = self.model.complete(b64)
+                        text, info = self.model.complete(b64, hint=hint)
                 else:
                     b64, encode_ms = Capture.prepare(frame, self.cfg.capture.input_width,
                                                      self.cfg.capture.jpeg_quality)
@@ -616,6 +755,14 @@ class Agent:
                     text, info = self.model.complete(messages, stop=STOP_SEQUENCES,
                                                      prefill=prefill)
                 thought, actions = parse_output(first_action_block(text))
+                thought, questions = split_questions(thought)
+                if questions:
+                    self.last_question = questions[-1]
+                    self._publish({"type": "question", "step": self.step + 1,
+                                   "t_unix": time.time(), "text": self.last_question})
+                    self._consult_advisor(self.last_question, thought, source="marker")
+                else:
+                    self._maybe_consult(thought)
             except ModelError as exc:
                 failures += 1
                 self.last_error = str(exc)
@@ -730,6 +877,10 @@ class Agent:
                 "steps": self.step,
                 "uptime_s": round(time.time() - self.started_at, 1),
                 "fps_obs": round(self.capture.fps_obs, 2),
+                "hp_px": getattr(self, "hp_px", None),
+                "hp_low": getattr(self, "hp_low", False),
+                "hp_state": getattr(self, "hp_state", "unknown"),
+                "hint": getattr(self, "last_hint", None),
                 "vram_gb": None,
                 "error": self.last_error,
             })

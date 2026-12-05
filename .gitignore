@@ -25,6 +25,9 @@ models/
 # ---- vendor：上游代码，用 patches/ 复现，不入库 ----
 vendor/
 
+# ---- 密钥（绝不入库）----
+advisor.env
+
 # ---- 本地临时/草稿 ----
 base_repo.json
 bench_results.json

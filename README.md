@@ -106,12 +106,17 @@ set TRITON_CACHE_DIR=D:/ai/.cache/triton
 set PREFILL_GRAPH=1
 .venv-sash\Scripts\python.exe -m sash.server --port 8000 --reasoning ^
   --reasoning-history-rounds 15 --force-thinking-steps 120 ^
-  --idle-reset-secs 3600 --action-temperature 0.01
+  --idle-reset-secs 3600 ^
+  --reasoning-temperature 1.0 --reasoning-top-p 0.95 ^
+  --action-temperature 1.0 --action-top-p 0.99
 
 :: 客户端
 cd lumine2-live
 .venv\Scripts\python.exe -m live.main
 ```
+
+> 采样参数取上游默认值（`sash/config.py:101`）：动作温度 `1.0` / top-p `0.99`，思考温度 `1.0` / top-p `0.95`。
+> **不要为了计时可复现把动作温度压到 0.01**：实测 0.01/0.10 会让模型坍缩成恒定空动作（空动作 ≈99%、160 s 内任务距离 0 推进），1.0 才恢复正常决策。
 
 覆盖层页面：http://127.0.0.1:8766
 
@@ -123,6 +128,7 @@ cd lumine2-live
 |---|---|---|
 | `PREFILL_GRAPH` | 0 | prefill CUDA graph，实测 −57% prefill |
 | `WIDE_VERIFY_T` | 4 | 设为 8 开启 MTP T=8，decode −25%（p95 略差，建议灰度） |
+| `LUMINE2_MINIMAP_ZOOM` | 1 | 把左上角小地图从原始帧裁出、放大 156 px 贴到观测画面左下角（模型唯一能读出「任务在哪个方向」的地方） |
 | `LUMINE2_ACTION_STREAM` | 1 | 混合流式：鼠标段先放行，不安全按键等校验 |
 | `LUMINE2_STREAM_SAFE_KEYS` | `W A S D Space Shift Ctrl` | 流式安全键白名单 |
 

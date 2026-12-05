@@ -96,8 +96,15 @@ class SashClient:
             raise ModelError(f"reset HTTP {resp.status_code}: {resp.text[:200]}")
 
     # -- inference ----------------------------------------------------------
-    def _payload(self, image_b64: str, max_tokens: int | None) -> dict:
-        """请求体：非流式与 SSE 共用，只有 stream 字段由调用方改写。"""
+    def _payload(self, image_b64: str, max_tokens: int | None,
+                 hint: str | None = None) -> dict:
+        """请求体：非流式与 SSE 共用，只有 stream 字段由调用方改写。
+
+        ``hint`` 是外部注入的一句话（操作者或观众）。它作为当前 user 消息里的
+        一个 text 片段放在图像**之前**：服务端自管 KV，只要前缀不变就只算新增
+        token，插入几十个字几乎免费；反过来改 system prompt 会作废整个前缀，
+        代价是一整段 re-prefill（1280 下约 118 ms）。
+        """
         return {
             "model": self.model,
             "max_tokens": int(max_tokens or self.max_tokens),
@@ -110,6 +117,7 @@ class SashClient:
                 {
                     "role": "user",
                     "content": [
+                        *([{"type": "text", "text": hint}] if hint else []),
                         {"type": "image_url",
                          "image_url": {"url": f"data:image/jpeg;base64,{image_b64}"}},
                     ],
@@ -118,7 +126,8 @@ class SashClient:
                 },
             ],
         }
-    def complete(self, image_b64: str, *, max_tokens: int | None = None) -> tuple[str, dict]:
+    def complete(self, image_b64: str, *, max_tokens: int | None = None,
+                 hint: str | None = None) -> tuple[str, dict]:
         """发送单帧 [system, user(image)]，返回 (text, info)。
 
         info 与 LlamaClient.complete() 同键：latency_ms / prompt_tokens /
@@ -126,7 +135,7 @@ class SashClient:
         服务端不提供的项目字段为 None。另附 http_status、server_latency_ms、
         gpu_wall_ms、observation_index 供覆盖层与验收使用。
         """
-        payload = self._payload(image_b64, max_tokens)
+        payload = self._payload(image_b64, max_tokens, hint)
         started = time.perf_counter()
         try:
             resp = self.session.post(f"{self.base}/v1/chat/completions", json=payload,
@@ -171,7 +180,7 @@ class SashClient:
         return text, info
 
     def complete_stream(self, image_b64: str, *, max_tokens: int | None = None,
-                        on_delta=None) -> tuple[str, dict]:
+                        hint: str | None = None, on_delta=None) -> tuple[str, dict]:
         """SSE 流式版本：边收边把增量交给 on_delta，返回 (text, info)。
 
         返回键与非流式 complete() 对齐，另加 stream / first_delta_ms /
@@ -180,8 +189,8 @@ class SashClient:
         SSE 分块里没有 _latency_ms/_gpu_wall_ms，这两个字段一律 None。
         """
         if self.stream_unsupported:
-            return self.complete(image_b64, max_tokens=max_tokens)
-        payload = self._payload(image_b64, max_tokens)
+            return self.complete(image_b64, max_tokens=max_tokens, hint=hint)
+        payload = self._payload(image_b64, max_tokens, hint)
         payload["stream"] = True
         started = time.perf_counter()
         first_delta_ms = None

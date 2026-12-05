@@ -161,6 +161,33 @@ def create_app(agent=None, cfg=None) -> FastAPI:
             agent.history.reset()
         return {"reset": True}
 
+    @app.post("/api/consult")
+    async def api_consult(payload: dict | None = None):
+        """Ask the advisor directly and inject its answer on the next round.
+
+        Same path the model's own confused thoughts take (_consult_advisor);
+        exposed so the link can be tested without waiting for the model to
+        happen to feel unsure, and so an operator can borrow the second opinion.
+        """
+        text = str((payload or {}).get("text") or "").strip()
+        if agent is None or not text:
+            return {"asked": False}
+        agent._consult_advisor(text, text, source="manual")
+        return {"asked": True, "text": text[:120]}
+
+    @app.post("/api/say")
+    async def api_say(payload: dict | None = None):
+        """Inject one line into the next inference round.
+
+        The message rides in as a text part of the *current* user message, in
+        front of the image: the server's KV prefix stays intact, so this costs a
+        few extra tokens instead of a re-prefill. Consumed once, never repeated.
+        """
+        text = str((payload or {}).get("text") or "").strip()
+        if agent is not None and text:
+            agent.say(text)
+        return {"queued": bool(text), "text": text[:120]}
+
     @app.websocket("/ws")
     async def ws_endpoint(ws: WebSocket):
         await ws.accept()
@@ -221,6 +248,10 @@ def create_app(agent=None, cfg=None) -> FastAPI:
         @app.get("/app.js")
         async def script():
             return FileResponse(os.path.join(WEB, "app.js"), media_type="application/javascript")
+
+        @app.get("/say")
+        async def say_page():
+            return FileResponse(os.path.join(WEB, "say.html"))
 
     return app
 
