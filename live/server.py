@@ -147,6 +147,14 @@ def create_app(agent=None, cfg=None) -> FastAPI:
             agent.paused = False
         return {"paused": False}
 
+    @app.post("/api/stop")
+    async def api_stop():
+        # 优雅停机：先松键再停线程。进程被 kill/TerminateProcess 时 finally 不会执行，
+        # 按住的键会永久留在系统里 —— 实测后果是角色一直对着墙走。
+        if agent is not None:
+            agent.stop()
+        return {"stopped": True}
+
     @app.post("/api/reset")
     async def api_reset():
         if agent is not None:

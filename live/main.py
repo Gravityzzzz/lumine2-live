@@ -3,7 +3,29 @@
 from __future__ import annotations
 
 import argparse
+import signal
 import sys
+
+
+def _install_shutdown_signals() -> None:
+    """把 SIGTERM / SIGBREAK 变成 SystemExit，好让下面的 finally 走到 agent.stop()。
+
+    Python 默认的 SIGTERM 处理是直接终止进程，finally 不会执行 —— 于是
+    _release_all() 从不运行，按住的键会永久留在系统里。实测后果：agent 被
+    kill 之后角色一直对着墙走，直到手动按一下 W。
+    """
+
+    def _raise(signum, _frame):
+        raise SystemExit(128 + int(signum))
+
+    for name in ("SIGTERM", "SIGBREAK", "SIGINT"):
+        sig = getattr(signal, name, None)
+        if sig is None:
+            continue
+        try:
+            signal.signal(sig, _raise)
+        except (ValueError, OSError):
+            pass        # 非主线程或平台不支持，忽略
 
 from .agent import Agent
 from .config import Config
@@ -25,6 +47,7 @@ def main(argv=None) -> int:
     if args.port:
         cfg.server.port = args.port
 
+    _install_shutdown_signals()
     hub = Hub()
     agent = None if args.no_agent else Agent(cfg, hub)
     if agent is not None:
