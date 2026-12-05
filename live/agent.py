@@ -412,10 +412,13 @@ class Agent:
         self.active_keys: set[str] = set()
         self.mouse = [0, 0, 0]
         self.last_error = None
+        self.steps_since_thought = 0
         self.noop_streak = 0
         self.stuck_streak = 0
         self.last_frame_diff = 0.0
         self._prev_thumb = None
+        self._action_sig = None
+        self.repeat_streak = 0
         self.nudge_count = 0
         self._nudge_flip = False
         self._last_thought = ""
@@ -472,6 +475,7 @@ class Agent:
             "nudge_esc_count": self.nudge_esc_count,
             "stuck_streak": self.stuck_streak,
             "last_frame_diff": round(self.last_frame_diff, 2),
+            "repeat_streak": self.repeat_streak,
             # surface both: a missing frame is more useful than "not focused"
             "error": self.capture.error or self.last_error,
         }
@@ -557,7 +561,7 @@ class Agent:
             return False        # 一条思考只允许一次 esc 破局，防开/关震荡
         return any(hint in text for hint in _UI_HINTS)
 
-    def _nudge_batch(self):
+    def _nudge_batch(self, kind: str = "stuck"):
         """破局动作：界面内按一次 Esc 退出；世界里后退 + 转视角。
 
         形态与 parse_output 的输出一致：NUM_CHUNK 个 ((dx, dy, wheel), keys)，
@@ -571,10 +575,19 @@ class Agent:
             for index in range(NUM_CHUNK):
                 batch.append(((0, 0, 0), ["esc"] if index == 0 else []))
             return batch
+        turn = 60 if self._nudge_flip else -60
+        if kind == "repeat":
+            # 轻量破局：只转视角，不改位移方向，避免把正常赶路的进度推回去。
+            self._nudge_flip = not self._nudge_flip
+            for index in range(NUM_CHUNK):
+                batch.append(((turn if index == 0 else 0, -8 if index == 0 else 0, 0), []))
+            return batch
         turn = 18 if self._nudge_flip else -18
         self._nudge_flip = not self._nudge_flip
         for index in range(NUM_CHUNK):
-            if index < 8:
+            # NUM_CHUNK 是 6（ACTION_FPS//OBS_FPS），写死 8 会让 turn 分支永远
+            # 不可达、转向能力丢失。最后一篇留给转向。
+            if index < NUM_CHUNK - 1:
                 # 必须小写：windows_input.set_key 走 KEYBOARD_MAPPING.get(key)
                 # 精确匹配，大写 S 查不到会静默返回 False（实测已验证）。
                 # 2 片只有 66 ms，角色几乎不动；5 片 = 165 ms 才有可见位移。
@@ -790,6 +803,15 @@ class Agent:
             # 空动作看门狗：模型判断"被卡住 → 等待"时会把空动作一直输出下去
             # （实测 362 步 / 72 s，任务距离全程不变）。提示词改不动这个策略，
             # 所以在客户端主动插一个破局动作。流式分段执行已经起跑时不介入。
+            # 重复动作检测：动作块文本连续不变就是策略坍缩的直接证据，
+            # 不依赖画面是否在动（本作的草木云会让画面一直动）。
+            _sig = _summary(actions)
+            if _sig == self._action_sig:
+                self.repeat_streak += 1
+            else:
+                self.repeat_streak = 0
+                self._action_sig = _sig
+
             if self.cfg.loop.noop_nudge:
                 if _is_noop(actions):
                     self.noop_streak += 1
@@ -798,7 +820,9 @@ class Agent:
                 _noop_hit = self.noop_streak >= max(2, int(self.cfg.loop.noop_nudge_after))
                 _stuck_hit = (self.cfg.loop.stuck_nudge
                               and self.stuck_streak >= max(4, int(self.cfg.loop.stuck_after)))
-                if _noop_hit or _stuck_hit:
+                _repeat_hit = (self.cfg.loop.repeat_nudge
+                               and self.repeat_streak >= max(4, int(self.cfg.loop.repeat_after)))
+                if _noop_hit or _stuck_hit or _repeat_hit:
                     # 空动作块在分段执行里也会起线程（解析到鼠标三元组就 start），
                     # 但它一个输入都没注入，所以这里可以安全地丢掉 segment、
                     # 改走整块执行路径。判据必须是「动作块是否为空」，
@@ -808,8 +832,13 @@ class Agent:
                         # 即可（每片 33 ms），不要 wait_done —— 白等满 6 片约 198 ms。
                         segment.abort(0.2)
                         segment = None
-                    actions = self._nudge_batch()
+                    # 分级：真空/静止卡住 → 后退+转向（重）；只是动作重复 →
+                    # 只转视角（轻）。后者可能在正常长跑时触发，不该把进度推回去。
+                    _kind = "repeat" if (_repeat_hit and not (_noop_hit or _stuck_hit)) else "stuck"
+                    actions = self._nudge_batch(_kind)
                     self.nudge_count += 1
+                    self.repeat_streak = 0
+                    self._action_sig = None
                     self.stuck_streak = 0
                     self.last_error = "noop nudge #%d after %d silent steps" % (
                         self.nudge_count, self.noop_streak)

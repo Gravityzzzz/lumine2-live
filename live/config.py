@@ -67,6 +67,11 @@ class LoopConfig:
     # 判据是降采样灰度帧差，不需要读游戏状态。
     stuck_nudge: bool = True
     stuck_after: int = 12
+    # 重复动作看门狗：坍缩的本质是「策略不再变化」。实测模型会连续上百步
+    # 输出完全相同的动作块（空动作 / A+D / A+W），而画面可能一直在动
+    # （草、云、光照），所以「画面静止」判据经常打不着。改为直接看动作文本。
+    repeat_nudge: bool = True
+    repeat_after: int = 20
     # Cold start: with an empty history the model answers "do nothing" and then
     # reinforces it, because every recorded action is also a no-op. Seeding one
     # or two turns of ordinary movement gives it momentum; this mirrors a real
