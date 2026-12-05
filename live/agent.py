@@ -419,6 +419,9 @@ class Agent:
         self._prev_thumb = None
         self._action_sig = None
         self.repeat_streak = 0
+        self.repeat_hits = 0
+        self.repeat_ineffective = 0
+        self._last_repeat_sig = None
         self.nudge_count = 0
         self._nudge_flip = False
         self._last_thought = ""
@@ -476,6 +479,8 @@ class Agent:
             "stuck_streak": self.stuck_streak,
             "last_frame_diff": round(self.last_frame_diff, 2),
             "repeat_streak": self.repeat_streak,
+            "repeat_hits": self.repeat_hits,
+            "repeat_ineffective": self.repeat_ineffective,
             # surface both: a missing frame is more useful than "not focused"
             "error": self.capture.error or self.last_error,
         }
@@ -561,7 +566,7 @@ class Agent:
             return False        # 一条思考只允许一次 esc 破局，防开/关震荡
         return any(hint in text for hint in _UI_HINTS)
 
-    def _nudge_batch(self, kind: str = "stuck"):
+    def _nudge_batch(self, kind: str = "stuck", base=None):
         """破局动作：界面内按一次 Esc 退出；世界里后退 + 转视角。
 
         形态与 parse_output 的输出一致：NUM_CHUNK 个 ((dx, dy, wheel), keys)，
@@ -577,10 +582,17 @@ class Agent:
             return batch
         turn = 60 if self._nudge_flip else -60
         if kind == "repeat":
-            # 轻量破局：只转视角，不改位移方向，避免把正常赶路的进度推回去。
+            # 轻量破局：只转视角，且**保留当前按键**。
+            # 早先写成空按键，结果 _apply_keys([]) 把 W 松掉了 —— 每抖一次镜头
+            # 白丢约 200 ms 行程（实测 45 次 ≈ 9 s）。这里沿用原动作的按键，
+            # 只把第 0 片的位移换成转向。
             self._nudge_flip = not self._nudge_flip
             for index in range(NUM_CHUNK):
-                batch.append(((turn if index == 0 else 0, -8 if index == 0 else 0, 0), []))
+                keys = list(base[index][1]) if base is not None and index < len(base) else []
+                if index == 0:
+                    batch.append(((turn, -8, 0), keys))
+                else:
+                    batch.append(((0, 0, 0), keys))
             return batch
         turn = 18 if self._nudge_flip else -18
         self._nudge_flip = not self._nudge_flip
@@ -835,7 +847,18 @@ class Agent:
                     # 分级：真空/静止卡住 → 后退+转向（重）；只是动作重复 →
                     # 只转视角（轻）。后者可能在正常长跑时触发，不该把进度推回去。
                     _kind = "repeat" if (_repeat_hit and not (_noop_hit or _stuck_hit)) else "stuck"
-                    actions = self._nudge_batch(_kind)
+                    if _kind == "repeat":
+                        # 升级：连续几次 repeat 都没改变动作，说明轻推无效 → 换重档。
+                        self.repeat_hits += 1
+                        if self._last_repeat_sig is not None and _sig == self._last_repeat_sig:
+                            self.repeat_ineffective += 1
+                        else:
+                            self.repeat_ineffective = 0
+                        self._last_repeat_sig = _sig
+                        if self.repeat_ineffective >= 2:
+                            _kind = "stuck"
+                            self.repeat_ineffective = 0
+                    actions = self._nudge_batch(_kind, base=actions)
                     self.nudge_count += 1
                     self.repeat_streak = 0
                     self._action_sig = None
