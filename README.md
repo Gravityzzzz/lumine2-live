@@ -104,6 +104,7 @@ cd lumine2/server
 set MODEL_PATH=D:/ai/models/Lumine2-bf16
 set TRITON_CACHE_DIR=D:/ai/.cache/triton
 set PREFILL_GRAPH=1
+set MAX_LEN=32768
 .venv-sash\Scripts\python.exe -m sash.server --port 8000 --reasoning ^
   --reasoning-history-rounds 15 --force-thinking-steps 120 ^
   --idle-reset-secs 3600 ^

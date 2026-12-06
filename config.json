@@ -29,7 +29,7 @@
   "capture": {
     "backend": "auto",
     "jpeg_quality": 82,
-    "input_width": 1280,
+    "input_width": 1152,
     "overlay_fps": 6,
     "overlay_width": 960,
     "capture_hz": 60,
